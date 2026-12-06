@@ -32,6 +32,8 @@ const CODE_BY_TEXT = true;
 
 const COMMENT_EMOJIS = ["❤️", "🤯", "😡", "🙄", "😉"]; // the only reactions accepted, on posts and comments
 const MAX_POST_IMAGES = 4;
+const EDIT_WINDOW_MINUTES = 60;    // people can fix their own post's text for this long after posting
+const EDIT_GRACE_MINUTES = 5;      // extra leeway for slow connections and phone clocks that run a little off
 const GIF_URL = /^https:\/\/([a-z0-9-]+\.)*giphy\.com\//i; // GIFs come from the app's Giphy picker
 
 const CODE_TTL_SECONDS = 600;      // sign-in codes expire after 10 minutes
@@ -455,6 +457,7 @@ function doGet(e) {
       message: String(postsData[i][2]),
       image: imagesArray[0] || "",
       images: imagesArray,
+      edited: !!postsData[i][6],
       // A damaged cell only loses that post's reactions or comments, not the whole feed
       likes: parseJson(postsData[i][4], []),
       comments: (c => Array.isArray(c) ? c : [])(parseJson(postsData[i][5], []))
@@ -654,6 +657,38 @@ function handlePost(e) {
     }
   }
 
+  // --- ACTION: EDIT MY POST (text only, within an hour of posting) ---
+  else if (data.action === "editPost") {
+    const rowIndex = parseInt(data.rowIndex);
+    if (!isPostRow(sheet, rowIndex)) return { error: "missing", message: "That post isn't there any more." };
+    const row = sheet.getRange(rowIndex, 1, 1, 3).getValues()[0];
+    if (!sameName(row[1], data.username)) return { error: "forbidden", message: "You can only edit your own posts." };
+    const age = Date.now() - new Date(row[0]).getTime();
+    if (!(age <= (EDIT_WINDOW_MINUTES + EDIT_GRACE_MINUTES) * 60000)) {
+      return { error: "tooLate", message: "Posts can only be edited for an hour after they're posted." };
+    }
+    const message = String(data.message || "").trim();
+    if (!message) return { error: "empty", message: "A post can't be empty." };
+    const oldMessage = String(row[2] || "");
+    sheet.getRange(rowIndex, 3).setValue(txt(message));
+    if (!sheet.getRange(1, 7).getValue()) sheet.getRange(1, 7).setValue("Edited");
+    sheet.getRange(rowIndex, 7).setValue(new Date());
+    // No new texts for an edit, except to anyone it newly @mentions
+    const before = getMentionedMembers(oldMessage, data.username).map(m => m.name.toLowerCase());
+    const added = getMentionedMembers(message, data.username).filter(m => before.indexOf(m.name.toLowerCase()) === -1);
+    if (added.length) {
+      if (TEXT_MODE) {
+        sendTextNotifications({ type: "editMention", author: data.username, text: message, rowIndex: rowIndex, onlyMembers: added.map(m => m.name) });
+      } else {
+        added.forEach(m => {
+          try {
+            MailApp.sendEmail({ to: MY_EMAIL, subject: `[Gooldbook] Mention - ${m.name}`, body: `${data.username} mentioned ${m.name}:\n\n"${message.substring(0, 200)}"\n\nView post: ${APP_URL}?post=${rowIndex}` });
+          } catch (err) { Logger.log("Mention notify failed: " + err); }
+        });
+      }
+    }
+  }
+
   // --- ACTION: REACT TO A COMMENT ---
   else if (data.action === "commentReact") {
     const rowIndex = parseInt(data.rowIndex);
@@ -774,7 +809,9 @@ function sendTextNotifications(ev) {
   };
 
   if (ev.type !== "reaction" && ev.type !== "commentReaction") {
-    getMentionedMembers(ev.text, ev.author).forEach(m =>
+    getMentionedMembers(ev.text, ev.author)
+      .filter(m => !ev.onlyMembers || ev.onlyMembers.some(n => sameName(n, m.name)))
+      .forEach(m =>
       add(m, "mentions", `📣 ${ev.author} mentioned you on theGooldbook: "${shortPreview(ev.text)}" ${url}`));
   }
   const owner = ev.postAuthor ? findMember(ev.postAuthor) : null;

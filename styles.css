@@ -205,3 +205,5 @@ button { touch-action: manipulation; cursor: pointer; }
 .c-rx-pick button { background: #f0f2f5; border: 1.5px solid transparent; border-radius: 16px; font-size: 18px; padding: 2px 8px; cursor: pointer; }
 .c-rx-pick button.active { background: #e8f0fe; border-color: var(--gb-blue); }
 .c-rx-who { font-size: 11px; color: #65676b; margin-top: 6px; }
+.edit-box { margin: 10px 0; }
+.edit-box .edit-input { margin-bottom: 8px; }
