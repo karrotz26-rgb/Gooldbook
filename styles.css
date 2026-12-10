@@ -207,3 +207,18 @@ button { touch-action: manipulation; cursor: pointer; }
 .c-rx-who { font-size: 11px; color: #65676b; margin-top: 6px; }
 .edit-box { margin: 10px 0; }
 .edit-box .edit-input { margin-bottom: 8px; }
+
+/* TikTok / Instagram tap-to-play */
+.social-video { position: relative; margin: 10px auto 0; width: 100%; max-width: 340px; aspect-ratio: 9 / 16; border-radius: 12px; overflow: hidden; cursor: pointer; background: linear-gradient(160deg, #25f4ee 0%, #000 45%, #000 60%, #fe2c55 100%) center / cover no-repeat; }
+.social-video.instagram { max-width: 400px; aspect-ratio: 4 / 5; background-color: #000; background-image: linear-gradient(45deg, #f09433, #dc2743 50%, #bc1888); }
+.social-video.playing { cursor: default; background: #000; }
+.social-video.instagram.playing { aspect-ratio: auto; background: #fff; }
+.social-video iframe { display: block; width: 100%; border: 0; }
+.social-video .tt-embed { position: absolute; inset: 0; height: 100%; }
+.social-video .ig-embed { height: 640px; }
+.sv-badge { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.7); color: #fff; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: bold; }
+.sv-play { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 60px; height: 60px; background: rgba(0,0,0,0.7); border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 3px solid #fff; box-sizing: border-box; }
+.sv-triangle { width: 0; height: 0; border-top: 15px solid transparent; border-bottom: 15px solid transparent; border-left: 25px solid #fff; margin-left: 5px; }
+.sv-watch { position: absolute; bottom: 10px; right: 10px; background: rgba(0,0,0,0.8); color: #fff; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; }
+.sv-spinner { width: 24px; height: 24px; border: 3px solid rgba(255,255,255,0.3); border-top-color: #fff; border-radius: 50%; animation: sv-spin 0.9s linear infinite; }
+@keyframes sv-spin { to { transform: rotate(360deg); } }

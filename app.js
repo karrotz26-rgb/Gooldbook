@@ -292,6 +292,109 @@ function extractPreviewUrl(message) {
   return null;
 }
 
+// One link-preview lookup, shared by the feed and the share card. `url` is where the link ended up
+// after redirects, which is how TikTok's short share links (vm.tiktok.com/…) find their video.
+async function fetchMicrolink(url) {
+  try {
+    const res = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(url)}&palette=false`);
+    const json = await res.json();
+    const d = json && json.data;
+    return (json.status === 'success' && d && (d.title || (d.image && d.image.url)))
+      ? { title: d.title || '', description: d.description || '', image: (d.image && d.image.url) || '', siteName: d.publisher || '', url: d.url || '' }
+      : null;
+  } catch { return null; }
+}
+
+// ---- TikTok and Instagram videos ----
+// Shown as a tap-to-play box, so nothing heavy loads until someone actually taps it.
+function socialVideoFromUrl(url) {
+  let u; try { u = new URL(url); } catch { return null; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  const host = u.hostname.toLowerCase().replace(/^(www|m)\./, '');
+  if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
+    const m = u.pathname.match(/\/(?:video|v|embed\/v2|player\/v1)\/(\d{8,25})/);
+    if (m) return { kind: 'tiktok', id: m[1] };
+    if (/^(vm|vt)\.tiktok\.com$/.test(host) || /^\/t\/\w+/.test(u.pathname)) return { kind: 'tiktok', id: '' };
+    return null;
+  }
+  if (host === 'instagram.com') {
+    const m = u.pathname.match(/^\/(?:[\w.]+\/)?(reels?|p|tv)\/([\w-]{5,40})(?:\/|$)/);
+    if (m) return { kind: 'instagram', id: m[2], path: m[1] === 'p' ? 'p' : 'reel' };
+  }
+  return null;
+}
+
+function findSocialVideo(message) {
+  const matches = String(message || '').match(/https?:\/\/[^\s<>"]+/g) || [];
+  for (const raw of matches) {
+    const url = raw.replace(/[.,!?;:)\]]+$/, '');
+    const v = socialVideoFromUrl(url);
+    if (v) { v.url = url; return v; }
+  }
+  return null;
+}
+
+// Returns '' when a TikTok short link turns out not to lead to a video (the post then shows a normal link card)
+function socialVideoHTML(v) {
+  const cached = linkPreviewCache[v.url];
+  let id = v.id;
+  if (v.kind === 'tiktok' && !id) {
+    if (cached === undefined) {
+      return `<div class="social-video tiktok pending" data-url="${escapeHtml(v.url)}"><div class="sv-badge">♪ TikTok</div><div class="sv-play"><div class="sv-spinner"></div></div></div>`;
+    }
+    const resolved = cached && cached.url ? socialVideoFromUrl(cached.url) : null;
+    id = resolved && resolved.kind === 'tiktok' ? resolved.id : '';
+    if (!id) return '';
+  }
+  const embed = v.kind === 'tiktok'
+    ? `https://www.tiktok.com/player/v1/${id}?embed_from=oembed&music_info=1&description=1&autoplay=1&rel=0`
+    : `https://www.instagram.com/${v.path}/${id}/embed/`;
+  const poster = cached && cached.image ? `background-image:url('${escapeHtml(cached.image.replace(/['()\\]/g, c => '%' + c.charCodeAt(0).toString(16)))}');` : '';
+  const badge = v.kind === 'tiktok' ? '♪ TikTok' : '📸 Instagram';
+  return `<div class="social-video ${v.kind}" style="${poster}" data-kind="${v.kind}" data-embed="${escapeHtml(embed)}" onclick="playSocialVideo(this)"><div class="sv-badge">${badge}</div><div class="sv-play"><div class="sv-triangle"></div></div><div class="sv-watch">▶ WATCH</div></div>`;
+}
+
+function playSocialVideo(el) {
+  const embed = el.dataset.embed;
+  if (!embed) return;
+  const isIg = el.dataset.kind === 'instagram';
+  el.onclick = null;
+  el.classList.add('playing');
+  el.style.backgroundImage = '';
+  el.innerHTML = `<iframe class="${isIg ? 'ig-embed' : 'tt-embed'}" src="${escapeHtml(embed)}" frameborder="0" scrolling="no" allow="autoplay; encrypted-media; fullscreen; picture-in-picture; clipboard-write" allowfullscreen></iframe>`;
+}
+
+// Instagram's player says how tall it needs to be; grow the box to fit
+window.addEventListener('message', (e) => {
+  if (e.origin !== 'https://www.instagram.com') return;
+  let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
+  if (!d || d.type !== 'MEASURE' || !d.details || !(d.details.height > 0)) return;
+  document.querySelectorAll('iframe.ig-embed').forEach(f => {
+    if (f.contentWindow === e.source) f.style.height = Math.min(Math.round(d.details.height), 1400) + 'px';
+  });
+});
+
+// Looks up where TikTok short links lead, then swaps in the player (or a normal link card)
+function hydrateSocialVideos() {
+  document.querySelectorAll('.social-video.pending').forEach(async (el) => {
+    const url = el.dataset.url;
+    if (!url) return;
+    const swap = () => document.querySelectorAll('.social-video.pending').forEach(e => {
+      if (e.dataset.url !== url) return;
+      const html = socialVideoHTML(Object.assign(socialVideoFromUrl(url) || {}, { url }));
+      const data = linkPreviewCache[url];
+      e.outerHTML = html || (data ? renderLinkPreviewHTML(data, url) : '');
+    });
+    if (linkPreviewCache[url] !== undefined) { swap(); return; }
+    if (linkPreviewFetchesInFlight.has(url)) return;
+    linkPreviewFetchesInFlight.add(url);
+    linkPreviewCache[url] = await fetchMicrolink(url);
+    linkPreviewFetchesInFlight.delete(url);
+    saveLinkPreviewCache();
+    swap();
+  });
+}
+
 function saveLinkPreviewCache() {
   try {
     const keys = Object.keys(linkPreviewCache);
@@ -318,17 +421,10 @@ async function buildLinkPreviewShareHTML(post, amShareMatch) {
   if (previewData === undefined) {
     previewData = await Promise.race([
       (async () => {
-        try {
-          const res = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(previewUrl)}&palette=false`);
-          const json = await res.json();
-          const d = json && json.data;
-          const result = (json.status === 'success' && d && (d.title || (d.image && d.image.url)))
-            ? { title: d.title || '', description: d.description || '', image: (d.image && d.image.url) || '', siteName: d.publisher || '' }
-            : null;
-          linkPreviewCache[previewUrl] = result;
-          saveLinkPreviewCache();
-          return result;
-        } catch { return null; }
+        const result = await fetchMicrolink(previewUrl);
+        linkPreviewCache[previewUrl] = result;
+        saveLinkPreviewCache();
+        return result;
       })(),
       new Promise(res => setTimeout(() => res(null), 4000))
     ]);
@@ -361,14 +457,7 @@ function hydrateLinkPreviews() {
     if (linkPreviewCache[url] !== undefined) { applyLinkPreviewToEl(el, url); return; }
     if (linkPreviewFetchesInFlight.has(url)) return;
     linkPreviewFetchesInFlight.add(url);
-    try {
-      const res = await fetch(`https://api.microlink.io/?url=${encodeURIComponent(url)}&palette=false`);
-      const json = await res.json();
-      const d = json && json.data;
-      linkPreviewCache[url] = (json.status === 'success' && d && (d.title || (d.image && d.image.url)))
-        ? { title: d.title || '', description: d.description || '', image: (d.image && d.image.url) || '', siteName: d.publisher || '' }
-        : null;
-    } catch { linkPreviewCache[url] = null; }
+    linkPreviewCache[url] = await fetchMicrolink(url);
     linkPreviewFetchesInFlight.delete(url);
     saveLinkPreviewCache();
     document.querySelectorAll('.link-preview-card.loading').forEach(e => { if (e.dataset.url === url) applyLinkPreviewToEl(e, url); });
@@ -487,6 +576,13 @@ function renderTextToken(match, url, tag, mention) {
       let shortName = new URL(url).hostname.replace('www.', '');
       if (shortName.includes('youtube.com') || shortName.includes('youtu.be')) {
         return `<a href="${href}" target="_blank" rel="noopener" style="color:#ff0000; text-decoration:none; font-weight:600; background:#fff0f0; padding:2px 8px; border-radius:4px; display:inline-block; margin:2px 0;">🎬 YouTube</a>`;
+      }
+      const sv = socialVideoFromUrl(url);
+      if (sv && sv.kind === 'tiktok') {
+        return `<a href="${href}" target="_blank" rel="noopener" style="color:#111; text-decoration:none; font-weight:600; background:#eef9fa; padding:2px 8px; border-radius:4px; display:inline-block; margin:2px 0;">♪ TikTok</a>`;
+      }
+      if (sv && sv.kind === 'instagram') {
+        return `<a href="${href}" target="_blank" rel="noopener" style="color:#c13584; text-decoration:none; font-weight:600; background:#fdf0f7; padding:2px 8px; border-radius:4px; display:inline-block; margin:2px 0;">📸 Instagram</a>`;
       }
       if (shortName.includes('music.apple.com')) {
         return `<a href="${href}" target="_blank" rel="noopener" style="color:#fa243c; text-decoration:none; font-weight:600; background:#fff0f2; padding:2px 8px; border-radius:4px; display:inline-block; margin:2px 0;">🎵 Apple Music</a>`;
@@ -616,7 +712,11 @@ function render() {
         </div>`;
       }
 
-      if (!ytMatch && !amMatch) {
+      const socialVideo = (!ytMatch && !amMatch) ? findSocialVideo(p.message) : null;
+      const socialHTML = socialVideo ? socialVideoHTML(socialVideo) : '';
+      mediaHTML += socialHTML;
+
+      if (!ytMatch && !amMatch && !socialHTML) {
         const previewUrl = extractPreviewUrl(p.message);
         if (previewUrl) {
           const cached = linkPreviewCache[previewUrl];
@@ -649,6 +749,7 @@ function render() {
   feedEl.innerHTML = feedHTML || '<div class="card">No posts found.</div>';
   restoreFeedState(preserved);
   hydrateLinkPreviews();
+  hydrateSocialVideos();
   
   if (postsToShow < totalInFilter) {
     document.getElementById('loadMore').style.display = 'block';
