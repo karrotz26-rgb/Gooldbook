@@ -191,7 +191,7 @@ async function loadFeed() {
 
 // Cheap fingerprint of everything the feed shows, so any new reaction/comment/bio triggers a refresh
 function feedSignature(data) {
-  const posts = (data.posts || []).map(p => `${p.rowIndex}:${JSON.stringify(normalizeLikes(p.likes))}:${(p.comments || []).length}:${JSON.stringify((p.comments || []).map(c => c.likes || {}))}:${p.message}`).join('|');
+  const posts = (data.posts || []).map(p => `${p.rowIndex}:${JSON.stringify(normalizeLikes(p.likes))}:${(p.comments || []).length}:${JSON.stringify((p.comments || []).map(c => c.likes || {}))}:${p.edited ? 1 : 0}:${p.message}`).join('|');
   return posts + JSON.stringify(data.bios || {}) + JSON.stringify(data.avatars || {}) + JSON.stringify((data.requests || []).map(r => r.id));
 }
 
@@ -642,7 +642,7 @@ function render() {
       let toggleLabelHTML = "";
       if(totalCommentsCount > 2 && !trayOpen) { toggleLabelHTML = `<div id="toggle-label-${p.rowIndex}" style="color:var(--gb-blue); font-size:12px; font-weight:bold; margin-top:8px; cursor:pointer;" onclick="toggleCommentsVisibility(${p.rowIndex})">💬 View all ${totalCommentsCount} comments</div>`; }
 
-      return `<div class="card" id="post-${p.rowIndex}"><div class="user-header">${getAvatarMarkup(p.user, 'avatar-small')}<div class="user-info"><div style="display:flex; align-items:center;"><span class="user-name" onclick="setFilter('author', ${jsArg(p.user)})">${escapeHtml(p.user)}</span>${likeBadge}</div><span class="time-stamp">${timeAgo(p.timestamp)}</span></div></div><p style="margin:10px 0;">${highlightHashtags(p.message)}</p>${mediaHTML}<div style="margin-top:12px; display:flex; flex-direction:column; gap:8px;"><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><div class="reaction-bar">${reactionBarHTML}</div><button class="btn-alt" onclick="sharePost(${p.rowIndex}, event)">🔗 Share</button></div><div class="liked-by-container" style="font-size:11px; color:#65676b; margin-left:5px; line-height:1.4; display: ${reactionCount > 0 ? 'block' : 'none'};">Reacted: <span class="liked-by-list">${likeNames}</span></div></div><div class="comment-section" style="margin-top:10px;"><div class="comments-list">${initialComments.map((c, i) => renderCommentHTML(c, p.rowIndex, i)).join('')}${toggleLabelHTML}<div id="comments-tray-${p.rowIndex}" style="display:${trayOpen ? 'block' : 'none'};">${hiddenComments.map((c, i) => renderCommentHTML(c, p.rowIndex, i + 2)).join('')}</div></div><div style="margin-top:10px"><input id="c-${p.rowIndex}" class="reply-input" data-row="${p.rowIndex}" enterkeyhint="send" placeholder="Reply..." style="margin-bottom:0; font-size:13px!important;"><button class="btn-comment" onclick="apiCall('comment', ${p.rowIndex})">Post Reply</button></div></div></div>`;
+      return `<div class="card" id="post-${p.rowIndex}"><div class="user-header">${getAvatarMarkup(p.user, 'avatar-small')}<div class="user-info"><div style="display:flex; align-items:center;"><span class="user-name" onclick="setFilter('author', ${jsArg(p.user)})">${escapeHtml(p.user)}</span>${likeBadge}</div><span class="time-stamp">${timeAgo(p.timestamp)}${p.edited ? ' · edited' : ''}</span></div></div>${editingPost && editingPost.rowIndex === p.rowIndex ? editBoxHTML(p) : `<p style="margin:10px 0;">${highlightHashtags(p.message)}</p>`}${mediaHTML}<div style="margin-top:12px; display:flex; flex-direction:column; gap:8px;"><div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><div class="reaction-bar">${reactionBarHTML}</div><button class="btn-alt" onclick="sharePost(${p.rowIndex}, event)">🔗 Share</button>${canEditPost(p, u) && !(editingPost && editingPost.rowIndex === p.rowIndex) ? `<button class="btn-alt" onclick="startEditPost(${p.rowIndex})">✏️ Edit</button>` : ''}</div><div class="liked-by-container" style="font-size:11px; color:#65676b; margin-left:5px; line-height:1.4; display: ${reactionCount > 0 ? 'block' : 'none'};">Reacted: <span class="liked-by-list">${likeNames}</span></div></div><div class="comment-section" style="margin-top:10px;"><div class="comments-list">${initialComments.map((c, i) => renderCommentHTML(c, p.rowIndex, i)).join('')}${toggleLabelHTML}<div id="comments-tray-${p.rowIndex}" style="display:${trayOpen ? 'block' : 'none'};">${hiddenComments.map((c, i) => renderCommentHTML(c, p.rowIndex, i + 2)).join('')}</div></div><div style="margin-top:10px"><input id="c-${p.rowIndex}" class="reply-input" data-row="${p.rowIndex}" enterkeyhint="send" placeholder="Reply..." style="margin-bottom:0; font-size:13px!important;"><button class="btn-comment" onclick="apiCall('comment', ${p.rowIndex})">Post Reply</button></div></div></div>`;
     } catch (err) { console.error("Error rendering post:", err); return `<div class="card">Error loading this post.</div>`; }
   }).join('');
 
@@ -659,9 +659,74 @@ function render() {
   if (!filterVal && !s) updateSidebar();
   // Photos arrive with the feed, after the composer was first drawn
   renderPostingAs();
+  scheduleEditButtonExpiry();
 }
 
 function commentTime(c) { return c.time || c.timestamp; }
+
+// ---- Editing your own post (text only, for an hour) ----
+
+const EDIT_WINDOW_MS = 60 * 60 * 1000;
+let editingPost = null; // { rowIndex, draft } while an edit box is open
+let editButtonTimer = null;
+
+function canEditPost(p, me) {
+  const age = Date.now() - new Date(p.timestamp).getTime();
+  return !!me && sameUser(p.user, me) && age >= -5 * 60000 && age < EDIT_WINDOW_MS;
+}
+
+// Re-draw when the next Edit button is due to disappear, so it doesn't linger past the hour
+function scheduleEditButtonExpiry() {
+  clearTimeout(editButtonTimer);
+  const me = document.getElementById('user').value.trim();
+  const ends = allPosts.filter(p => canEditPost(p, me)).map(p => new Date(p.timestamp).getTime() + EDIT_WINDOW_MS - Date.now());
+  if (ends.length) editButtonTimer = setTimeout(() => { if (!editingPost) render(); else scheduleEditButtonExpiry(); }, Math.max(1000, Math.min(...ends) + 500));
+}
+
+function editBoxHTML(p) {
+  return `<div class="edit-box"><textarea id="edit-${p.rowIndex}" class="edit-input" rows="3" oninput="if (editingPost) editingPost.draft = this.value">${escapeHtml(editingPost.draft)}</textarea>
+    <div style="display:flex; gap:8px;"><button class="btn" id="edit-save-${p.rowIndex}" style="flex:1;" onclick="saveEditPost(${p.rowIndex})">Save</button><button class="btn btn-alt" style="flex:1;" onclick="cancelEditPost()">Cancel</button></div></div>`;
+}
+
+function startEditPost(rowIndex) {
+  const p = allPosts.find(x => x.rowIndex === rowIndex);
+  if (!p) return;
+  if (!canEditPost(p, document.getElementById('user').value.trim())) { showNotif("Posts can only be edited for an hour after they're posted."); render(); return; }
+  editingPost = { rowIndex, draft: p.message || '' };
+  render();
+  const box = document.getElementById(`edit-${rowIndex}`);
+  if (box) { box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+}
+
+function cancelEditPost() { editingPost = null; render(); }
+
+async function saveEditPost(rowIndex) {
+  const p = allPosts.find(x => x.rowIndex === rowIndex);
+  const box = document.getElementById(`edit-${rowIndex}`);
+  if (!p || !box) return;
+  const text = box.value.trim();
+  if (!text) return alert("A post can't be empty.");
+  if (text === (p.message || '').trim()) { cancelEditPost(); return; }
+  const btn = document.getElementById(`edit-save-${rowIndex}`);
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  try {
+    const r = await apiPost({ action: 'editPost', rowIndex, message: text });
+    if (!r.ok) {
+      alert(r.message || "That didn't save — please try again.");
+      if (r.error === 'tooLate' || r.error === 'forbidden' || r.error === 'missing') { editingPost = null; render(); }
+      else if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+      return;
+    }
+    p.message = text; p.edited = true;
+    editingPost = null;
+    lastFeedSignature = feedSignature({ posts: allPosts, bios: allBios, avatars: allAvatars, requests: joinRequests });
+    saveFeedCache();
+    render();
+  } catch (e) {
+    alert("Couldn't reach theGooldbook. Please try again.");
+    if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+  }
+}
 
 function renderCommentHTML(c, rowIndex, idx) {
   const rx = rowIndex === undefined ? '' : `<div class="c-rx" id="crx-${rowIndex}-${idx}">${commentReactionsHTML(c, rowIndex, idx)}</div>`;
@@ -1779,7 +1844,7 @@ function handleSignedOut(message) {
   authToken = ""; currentMe = null; joinRequests = [];
   ['gb_token', 'gb_me', 'gb_cache'].forEach(k => localStorage.removeItem(k));
   allPosts = []; allBios = {}; allAvatars = {}; feedVersion = ""; lastFeedSignature = "";
-  filterVal = null; filterType = null; incomingPostsCache = null; _sidebarCacheRef = null;
+  filterVal = null; filterType = null; incomingPostsCache = null; _sidebarCacheRef = null; editingPost = null;
   document.getElementById('user').value = "";
   document.getElementById('feed').innerHTML = "";
   document.getElementById('navBell').style.display = 'none';
