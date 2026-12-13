@@ -732,7 +732,7 @@ function render() {
       const reactions = normalizeLikes(p.likes);
       const reactionCount = Object.keys(reactions).length;
       const likeNames = reactionCount > 0 ? reactionNamesHTML(reactions) : '';
-      const reactionBarHTML = ['❤️','🤯','😡','🙄','😉'].map(em => { const cnt = Object.values(reactions).filter(e=>e===em).length; const isActive = ciLookup(reactions, u)===em; return `<button class="reaction-btn${isActive?' active':''}" data-emoji="${em}" onclick="apiCall('like',${p.rowIndex},event,'${em}')">${em}${cnt>0?` <span class='rxn-count'>${cnt}</span>`:''}</button>`; }).join('');
+      const reactionBarHTML = COMMENT_EMOJIS.map(em => { const cnt = Object.values(reactions).filter(e=>e===em).length; const isActive = ciLookup(reactions, u)===em; return `<button class="reaction-btn${isActive?' active':''}" data-emoji="${em}" onclick="apiCall('like',${p.rowIndex},event,'${em}')">${em}${cnt>0?` <span class='rxn-count'>${cnt}</span>`:''}</button>`; }).join('');
       const comments = p.comments || [];
       const totalCommentsCount = comments.length;
       const trayOpen = preserved.openTrays.has(String(p.rowIndex));
@@ -836,7 +836,7 @@ function renderCommentHTML(c, rowIndex, idx) {
 
 // ---- Comment reactions ----
 
-const COMMENT_EMOJIS = ['❤️', '🤯', '😡', '🙄', '😉'];
+const COMMENT_EMOJIS = ['❤️', '😂', '🤯', '😡', '🙄', '😉'];
 let openCommentPicker = null; // "row-idx" of the comment whose picker is open
 
 function commentReactionsHTML(c, rowIndex, idx) {
