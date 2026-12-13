@@ -30,7 +30,7 @@ const TEXT_SEPARATOR = "###";
 // so sign-in works even if your phone is off). Codes pass through MY_EMAIL's inbox when this is on.
 const CODE_BY_TEXT = true;
 
-const COMMENT_EMOJIS = ["❤️", "🤯", "😡", "🙄", "😉"]; // the only reactions accepted, on posts and comments
+const COMMENT_EMOJIS = ["❤️", "😂", "🤯", "😡", "🙄", "😉"]; // the only reactions accepted, on posts and comments
 const MAX_POST_IMAGES = 4;
 const EDIT_WINDOW_MINUTES = 60;    // people can fix their own post's text for this long after posting
 const EDIT_GRACE_MINUTES = 5;      // extra leeway for slow connections and phone clocks that run a little off
